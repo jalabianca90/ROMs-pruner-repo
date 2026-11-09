@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ROMs Curation & Pruning Suite</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-icon">🎮</div>
+        <div class="brand-text">
+          <h1>ROMs Pruner</h1>
+          <span class="version-tag">Suite v2.0</span>
+        </div>
+      </div>
+      <div class="stepper">
+        <div class="step-node active" id="node-1"><span class="step-num">1</span><span class="step-label">Library</span></div>
+        <div class="step-connector"></div>
+        <div class="step-node" id="node-2"><span class="step-num">2</span><span class="step-label">Modules</span></div>
+        <div class="step-connector"></div>
+        <div class="step-node" id="node-3"><span class="step-num">3</span><span class="step-label">Analysis</span></div>
+        <div class="step-connector"></div>
+        <div class="step-node" id="node-4"><span class="step-num">4</span><span class="step-label">Review</span></div>
+        <div class="step-connector"></div>
+        <div class="step-node" id="node-5"><span class="step-num">5</span><span class="step-label">Execution</span></div>
+      </div>
+    </header>
+
+    <!-- Main Content Panels -->
+    <main class="wizard-content">
+
+      <!-- STEP 1: Library & Scope Setup -->
+      <section class="wizard-step active" id="step-1">
+        <div class="section-header">
+          <h2>1. Select ROM Library & Scope</h2>
+          <p class="subtitle">Specify the root directory of your ROM collection. We'll automatically identify systems and game counts.</p>
+        </div>
+
+        <div class="card form-card">
+          <div class="form-group">
+            <label for="source-path">ROM Library Root Directory</label>
+            <div class="input-with-button">
+              <input type="text" id="source-path" placeholder="e.g. C:\RetroBat\roms or D:\Emulation\ROMs" value="C:\RetroBat\roms">
+              <button class="btn btn-secondary" id="btn-detect-systems">Detect Systems</button>
+            </div>
+            <small class="hint">Works with RetroBat, EmulationStation, Batocera, and standard folder structures.</small>
+          </div>
+
+          <div class="form-group">
+            <div class="split-labels">
+              <label>Detected Systems</label>
+              <div class="quick-actions">
+                <button type="button" class="btn-text" id="btn-select-all-systems">Select All</button>
+                <button type="button" class="btn-text" id="btn-deselect-all-systems">Deselect All</button>
+              </div>
+            </div>
+            <div class="systems-grid" id="systems-container">
+              <div class="empty-placeholder">Click "Detect Systems" or type a path to discover your systems...</div>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="search-depth">Search Depth</label>
+            <select id="search-depth">
+              <option value="0" selected>Unlimited (Deep recursive scan - recommended)</option>
+              <option value="1">1 Level (Root level only)</option>
+              <option value="2">2 Levels (System subfolders)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="step-actions">
+          <div></div>
+          <button class="btn btn-primary" id="btn-to-step-2">Continue to Modules &rarr;</button>
+        </div>
+      </section>
+
+      <!-- STEP 2: Configure Modules & Pipeline -->
+      <section class="wizard-step" id="step-2">
+        <div class="section-header">
+          <h2>2. Configure Curation Pipeline</h2>
+          <p class="subtitle">Customize which curation modules to run and configure how duplicates and regions are handled.</p>
+        </div>
+
+        <div class="modules-grid">
+          <!-- Module: Deduplication -->
+          <div class="card module-card">
+            <div class="module-header">
+              <label class="switch">
+                <input type="checkbox" id="mod-dedup-toggle" checked>
+                <span class="slider"></span>
+              </label>
+              <div>
+                <h3>Duplicate Detection</h3>
+                <span class="module-desc">Find exact duplicates across filenames or file content.</span>
+              </div>
+            </div>
+            <div class="module-body" id="mod-dedup-options">
+              <div class="form-group">
+                <label for="dedup-strategy">Matching Strategy</label>
+                <select id="dedup-strategy">
+                  <option value="both" selected>Both (Exact Hash/CRC + Title Matching)</option>
+                  <option value="hash">Exact Hash / CRC (Compare inner file content)</option>
+                  <option value="title">Title Matching (Canonical names)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="hash-algorithm">Hash Algorithm</label>
+                <select id="hash-algorithm">
+                  <option value="fast_md5" selected>Fast Sample MD5 (Head/Tail + Size - Fastest for large ISOs)</option>
+                  <option value="full_md5">Full MD5 (Deep hash)</option>
+                  <option value="sha256">Full SHA-256 (Cryptographic precision)</option>
+                </select>
+              </div>
+              <div class="checkbox-group">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-inspect-archives" checked> Inspect inside ZIP archives (read real ROM filename &amp; CRC)
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-match-serial" checked> Match cartridge GameCodes / Serials (GBA/NDS/PSX)
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-match-gamelist" checked> Cross-match duplicates by scraped title in gamelist.xml
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Module: Official Database Audit (No-Intro / Libretro) -->
+          <div class="card module-card">
+            <div class="module-header">
+              <label class="switch">
+                <input type="checkbox" id="mod-database-toggle" checked>
+                <span class="slider"></span>
+              </label>
+              <div>
+                <h3>Database Audit &amp; Verification</h3>
+                <span class="module-desc">Verify ROMs against official No-Intro / Libretro RDB databases.</span>
+              </div>
+            </div>
+            <div class="module-body" id="mod-database-options">
+              <div class="database-status-box" id="db-status-banner">
+                <div class="badge-keep" id="db-status-badge">Detecting databases...</div>
+                <small class="hint" id="db-status-path"></small>
+              </div>
+              <div class="form-group" style="margin-top: 14px;">
+                <label for="custom-dat-dir">Custom DAT / Database Directory (Optional)</label>
+                <input type="text" id="custom-dat-dir" placeholder="Default: Auto-detected from RetroBat / RetroArch">
+              </div>
+              <p class="module-info-text" style="margin-top: 10px;">
+                Identifies mislabeled games, validates dump integrity, and links regional clones with different titles (e.g. <i>Avatar: The Last Airbender</i> vs <i>Avatar: The Legend of Aang</i>).
+              </p>
+            </div>
+          </div>
+
+          <!-- Module: 1G1R -->
+          <div class="card module-card">
+            <div class="module-header">
+              <label class="switch">
+                <input type="checkbox" id="mod-1g1r-toggle" checked>
+                <span class="slider"></span>
+              </label>
+              <div>
+                <h3>1G1R Regional Pruning</h3>
+                <span class="module-desc">Keep 1 definitive game version per title based on region and revision.</span>
+              </div>
+            </div>
+            <div class="module-body" id="mod-1g1r-options">
+              <div class="form-group">
+                <label>Region Priority (Top = Highest)</label>
+                <div class="priority-list" id="region-priority-list">
+                  <div class="priority-item" data-region="USA"><span>1. USA</span> <span class="badge">Primary</span></div>
+                  <div class="priority-item" data-region="World"><span>2. World</span></div>
+                  <div class="priority-item" data-region="Europe"><span>3. Europe</span></div>
+                  <div class="priority-item" data-region="Japan"><span>4. Japan</span></div>
+                </div>
+              </div>
+              <div class="checkbox-group">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-revisions" checked> Prioritize higher revisions (e.g. Rev 2 &gt; Rev 1)
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-betas" checked> Exclude Betas
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-protos" checked> Exclude Prototypes
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-demos" checked> Exclude Demos &amp; Kiosks
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Module: Gamelist Audit -->
+          <div class="card module-card">
+            <div class="module-header">
+              <label class="switch">
+                <input type="checkbox" id="mod-gamelist-toggle" checked>
+                <span class="slider"></span>
+              </label>
+              <div>
+                <h3>Gamelist &amp; Media Audit</h3>
+                <span class="module-desc">Cross-check with RetroBat / ES gamelist.xml metadata.</span>
+              </div>
+            </div>
+            <div class="module-body" id="mod-gamelist-options">
+              <p class="module-info-text">Detects orphaned media (artwork without ROMs), dead gamelist entries, and unindexed ROMs.</p>
+            </div>
+          </div>
+
+          <!-- Module: Action Mode -->
+          <div class="card module-card">
+            <div class="module-header">
+              <div class="icon-circle">🛡️</div>
+              <div>
+                <h3>Action Mode</h3>
+                <span class="module-desc">Choose how pruned files and duplicates should be handled.</span>
+              </div>
+            </div>
+            <div class="module-body">
+              <div class="form-group">
+                <select id="action-mode">
+                  <option value="quarantine" selected>Quarantine (Safest: Move to _Quarantine/ folder)</option>
+                  <option value="copy">Transfer/Copy to Target Destination</option>
+                  <option value="delete">Permanent Deletion (In-place prune)</option>
+                </select>
+              </div>
+              <div class="form-group" id="quarantine-path-group">
+                <label for="quarantine-path">Quarantine Directory (Leave blank for default: _Quarantine/)</label>
+                <input type="text" id="quarantine-path" placeholder="Default: [ROMs_Folder]\_Quarantine">
+              </div>
+              <div class="form-group hidden" id="target-path-group">
+                <label for="target-path">Target Transfer Directory (e.g. Handheld SD Card)</label>
+                <input type="text" id="target-path" placeholder="e.g. E:\roms">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="step-actions">
+          <button class="btn btn-secondary" id="btn-back-to-step-1">&larr; Back</button>
+          <button class="btn btn-primary" id="btn-start-analysis">Run Dry-Run Analysis &rarr;</button>
+        </div>
+      </section>
+
+      <!-- STEP 3: Live Analysis Progress -->
+      <section class="wizard-step" id="step-3">
+        <div class="section-header">
+          <h2>3. Analyzing ROM Library</h2>
+          <p class="subtitle">Scanning filesystem, inspecting archives, hashing candidates, and calculating 1G1R selections.</p>
+        </div>
+
+        <div class="card analysis-card">
+          <div class="progress-container">
+            <div class="progress-bar-wrap">
+              <div class="progress-bar" id="analysis-progress-bar" style="width: 0%"></div>
+            </div>
+            <div class="progress-meta">
+              <span class="stage-badge" id="analysis-stage-badge">Starting...</span>
+              <span class="progress-percent" id="analysis-progress-percent">0%</span>
+            </div>
+          </div>
+
+          <div class="terminal-log-box" id="analysis-log-box">
+            <div class="terminal-line"><span class="term-time">[00:00:00]</span> Initializing engine...</div>
+          </div>
+        </div>
+
+        <div class="step-actions center-actions">
+          <button class="btn btn-secondary hidden" id="btn-abort-analysis">Cancel</button>
+          <button class="btn btn-primary hidden" id="btn-to-review">Proceed to Review Results &rarr;</button>
+        </div>
+      </section>
+
+      <!-- STEP 4: Interactive Review & Overrides -->
+      <section class="wizard-step" id="step-4">
+        <div class="section-header">
+          <h2>4. Review &amp; Fine-Tune Decisions</h2>
+          <p class="subtitle">Review detected duplicates, 1G1R choices, and gamelist issues. You can manually override any recommendation.</p>
+        </div>
+
+        <!-- Metrics Bar -->
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <span class="metric-val" id="metric-scanned">0</span>
+            <span class="metric-label">ROMs Analyzed</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-val text-green" id="metric-verified">0</span>
+            <span class="metric-label">Verified (No-Intro)</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-val text-yellow" id="metric-mislabeled">0</span>
+            <span class="metric-label">Mislabeled ROMs</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-val text-yellow" id="metric-duplicates">0</span>
+            <span class="metric-label">Duplicates Found</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-val text-blue" id="metric-1g1r">0</span>
+            <span class="metric-label">1G1R Regional Cuts</span>
+          </div>
+          <div class="metric-card highlight">
+            <span class="metric-val text-green" id="metric-space-saved">0.00 GB</span>
+            <span class="metric-label">Recoverable Space</span>
+          </div>
+        </div>
+
+        <!-- Review Tabs -->
+        <div class="review-tabs">
+          <button class="tab-btn active" data-tab="tab-duplicates">Duplicates (<span id="count-tab-dups">0</span>)</button>
+          <button class="tab-btn" data-tab="tab-1g1r">1G1R Decisions (<span id="count-tab-1g1r">0</span>)</button>
+          <button class="tab-btn" data-tab="tab-mislabeled">Mislabeled &amp; Verified (<span id="count-tab-mislabeled">0</span>)</button>
+          <button class="tab-btn" data-tab="tab-gamelist">Gamelist Issues (<span id="count-tab-gamelist">0</span>)</button>
+          <button class="tab-btn" data-tab="tab-actionlist">All Action Items (<span id="count-tab-actions">0</span>)</button>
+        </div>
+
+        <!-- Tab Content: Duplicates -->
+        <div class="tab-content active" id="tab-duplicates">
+          <div id="duplicate-groups-container">
+            <div class="empty-placeholder">No duplicates found in this scan.</div>
+          </div>
+        </div>
+
+        <!-- Tab Content: 1G1R -->
+        <div class="tab-content" id="tab-1g1r">
+          <div id="oneg-groups-container">
+            <div class="empty-placeholder">No 1G1R pruning candidates found.</div>
+          </div>
+        </div>
+
+        <!-- Tab Content: Mislabeled -->
+        <div class="tab-content" id="tab-mislabeled">
+          <div id="mislabeled-container">
+            <div class="empty-placeholder">No mislabeled ROMs detected. All matched official No-Intro standards!</div>
+          </div>
+        </div>
+
+        <!-- Tab Content: Gamelist -->
+        <div class="tab-content" id="tab-gamelist">
+          <div id="gamelist-issues-container">
+            <div class="empty-placeholder">No gamelist issues detected.</div>
+          </div>
+        </div>
+
+        <!-- Tab Content: All Actions -->
+        <div class="tab-content" id="tab-actionlist">
+          <div class="table-card">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Filename</th>
+                  <th>Reason</th>
+                  <th>Size</th>
+                  <th>Override</th>
+                </tr>
+              </thead>
+              <tbody id="action-items-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="step-actions">
+          <button class="btn btn-secondary" id="btn-back-to-step-2-from-4">&larr; Reconfigure</button>
+          <button class="btn btn-success" id="btn-execute-plan">Execute Action Plan &rarr;</button>
+        </div>
+      </section>
+
+      <!-- STEP 5: Execution & Final Report -->
+      <section class="wizard-step" id="step-5">
+        <div class="section-header">
+          <h2>5. Execution &amp; Summary</h2>
+          <p class="subtitle">Applying changes safely to your ROM collection.</p>
+        </div>
+
+        <div class="card execution-card">
+          <div id="executing-state">
+            <div class="spinner-large"></div>
+            <h3 id="exec-status-title">Executing Curation Plan...</h3>
+            <p id="exec-status-msg" class="subtitle">Moving files to quarantine...</p>
+          </div>
+
+          <div id="finished-state" class="hidden">
+            <div class="success-banner">
+              <div class="success-icon">✓</div>
+              <div class="success-text">
+                <h3>Curation Complete!</h3>
+                <p id="finished-summary-text">Your ROM collection has been pruned and organized.</p>
+              </div>
+            </div>
+
+            <div class="report-box" id="execution-report-box">
+              <!-- Summary details injected here -->
+            </div>
+          </div>
+        </div>
+
+        <div class="step-actions center-actions">
+          <button class="btn btn-primary hidden" id="btn-restart">Curate Another Library &rarr;</button>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
