@@ -2,7 +2,7 @@ import os
 from typing import List, Dict, Callable, Optional, Set, Any
 from core.models import (
     RomFile, DuplicateGroup, OneGOneRGroup, GamelistIssue,
-    ActionItem, ActionPlan, PipelineConfig
+    ActionItem, ActionPlan, PipelineConfig, DecisionCluster
 )
 from core.scanner import RomScanner
 from core.deduper import RomDeduper

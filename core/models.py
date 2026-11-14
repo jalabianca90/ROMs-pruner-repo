@@ -86,6 +86,34 @@ class GamelistIssue:
         return asdict(self)
 
 @dataclass
+class DecisionCluster:
+    cluster_id: str
+    title: str
+    system: str
+    reasons: List[str] = field(default_factory=list)  # 'duplicate', '1g1r', 'serial_match', 'mislabeled'
+    reason_details: str = ""
+    files: List[RomFile] = field(default_factory=list)
+    selected_keep_path: Optional[str] = None
+    is_ignored: bool = False
+    file_actions: Dict[str, str] = field(default_factory=dict)  # path -> 'keep' | 'quarantine' | 'delete' | 'ignore'
+    wasted_bytes: int = 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            'cluster_id': self.cluster_id,
+            'title': self.title,
+            'system': self.system,
+            'reasons': self.reasons,
+            'reason_details': self.reason_details,
+            'files': [f.to_dict() for f in self.files],
+            'selected_keep_path': self.selected_keep_path,
+            'is_ignored': self.is_ignored,
+            'file_actions': self.file_actions,
+            'wasted_bytes': self.wasted_bytes,
+            'wasted_mb': round(self.wasted_bytes / (1024 * 1024), 2)
+        }
+
+@dataclass
 class ActionItem:
     source_path: str
     target_path: Optional[str]
@@ -110,6 +138,7 @@ class ActionPlan:
     items: List[ActionItem] = field(default_factory=list)
     duplicate_groups: List[DuplicateGroup] = field(default_factory=list)
     oneg_groups: List[OneGOneRGroup] = field(default_factory=list)
+    clusters: List[DecisionCluster] = field(default_factory=list)
     gamelist_issues: List[GamelistIssue] = field(default_factory=list)
     mislabeled_items: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -126,6 +155,7 @@ class ActionPlan:
             'items': [item.to_dict() for item in self.items],
             'duplicate_groups': [g.to_dict() for g in self.duplicate_groups],
             'oneg_groups': [g.to_dict() for g in self.oneg_groups],
+            'clusters': [c.to_dict() for c in self.clusters],
             'gamelist_issues': [i.to_dict() for i in self.gamelist_issues],
             'mislabeled_items': self.mislabeled_items
         }
