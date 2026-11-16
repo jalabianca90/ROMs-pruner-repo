@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Initial ROM Library Inventory** (`core/library_manifest.py`, `rom_cli.py`):
+  - Added an `inventory` command that scans a library using the existing ROM scanner and writes a versioned JSON manifest with relative paths and available ROM/archive metadata.
+  - Added read-only dry-run comparison against a prior library manifest, reporting added, missing, changed, and unchanged ROMs.
+  - Added a live ROM-indexing spinner and optional `--verbose` scan progress logs.
+  - Added an explicitly confirmed `--update` flow that backs up and atomically refreshes a baseline while logging missing and returned ROM observations with UTC timestamps.
+  - Added read-only discovery of compatible app manifests and likely unknown manifest candidates under the library and optional search roots. Unknown formats are not imported automatically.
+  - Added RetroBat / EmulationStation gamelist discovery and read-only cross-checks against scanned ROM files during manifest comparison.
+  - Summarized gamelist discrepancies by file path and counts rather than printing individual game entries.
+  - Added read-only ancillary gamelist analysis for duplicate ROM paths and possible duplicate entries, matching normalized game names and release-tag-stripped filename titles.
+  - Automatic library watching is not included yet.
+
 ## [2.1.0] - 2026-11-08
 
 ### Added

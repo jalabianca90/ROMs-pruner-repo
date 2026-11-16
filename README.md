@@ -127,6 +127,54 @@ Execute a safe copy with disk space verification:
 python rom_cli.py transfer "C:\RetroBat\roms" "E:\roms" --filter .gba
 ```
 
+#### ROM Library Inventory
+Scan a ROM library and write a plain-text JSON inventory:
+```powershell
+python rom_cli.py inventory "C:\RetroBat\roms"
+```
+
+By default, this writes `rom-library-manifest.json` inside the library. Choose another output path with `--output`:
+```powershell
+python rom_cli.py inventory "C:\RetroBat\roms" --output "C:\Manifests\retrobat.json"
+```
+
+Compare a fresh scan with a previously generated manifest without writing or changing any files:
+```powershell
+python rom_cli.py inventory "C:\RetroBat\roms" --compare "C:\Manifests\retrobat.json"
+```
+
+Discover compatible app manifests under the library, and likely manifest files of unknown formats:
+```powershell
+python rom_cli.py inventory "C:\RetroBat\roms" --discover
+```
+
+Add one or more additional directories to search for sequestered manifests:
+```powershell
+python rom_cli.py inventory "C:\RetroBat\roms" --discover --search-root "D:\Backups" --search-root "C:\Manifests"
+```
+
+Discovery is read-only. App manifests are recognized by their format marker, regardless of their JSON filename. Likely unknown candidates are listed based on manifest-like filenames, but are never imported or merged automatically.
+
+Discovery also identifies RetroBat / EmulationStation `gamelist.xml` and `gameslist.xml` files separately. During `--compare`, their game paths are cross-checked against the scanned ROM files. A compact per-file report shows each gamelist path, whether it is clean or has discrepancies, and counts of missing entries, unindexed entries, unlisted ROMs, invalid paths, duplicate paths, possible duplicate entries, and XML errors. Individual game entries are not printed in the terminal report. Gamelist metadata is supplemental only: it is not merged into or used to update the master manifest.
+
+Duplicate analysis flags repeated references to the same resolved ROM path and possible duplicate gamelist entries on different paths. It matches normalized `<name>` values (Unicode normalization, case-insensitive, and punctuation/spacing-insensitive) and filename-derived titles after ROM release tags are removed. The summary distinguishes the number of entries involved, groups, and extra entries beyond one per group. These are potential duplicates, not confirmed duplicates. Per-entry paths, names, and scraper source labels are available in the comparison report data for later review, but are not printed in the terminal summary.
+
+To review the comparison and then explicitly approve refreshing the baseline, add `--update`. A confirmation prompt is shown after the report:
+```powershell
+python rom_cli.py inventory "C:\RetroBat\roms" --compare "C:\Manifests\retrobat.json" --update
+```
+
+An approved refresh creates/replaces `retrobat.json.bak` before atomically updating the manifest. Missing ROMs are recorded in `retrobat.missing-history.jsonl` with a UTC observation timestamp and their previous manifest record. Repeated scans do not duplicate an ongoing missing event; a later refresh records a `returned` event if the ROM reappears. Comparison without `--update` remains read-only. The backup is the prior baseline, including any ROMs then reported missing.
+
+Inventory scans and comparisons show a live spinner with the number of ROMs indexed. Add `--verbose` to log each scanner progress update:
+```powershell
+python rom_cli.py inventory "C:\RetroBat\roms" --compare "C:\Manifests\retrobat.json" --verbose
+```
+
+The dry-run report groups paths as added, missing, changed, or unchanged. A change is detected from a file-size difference or a differing CRC when both manifests have one; same-size content changes cannot be detected if a CRC is unavailable. The comparison accepts this application's versioned library manifest format.
+
+The versioned manifest reuses the scanner's ROM extension rules and metadata. Paths are relative to the library root; archives are recorded as files, with the scanner's ZIP inner-filename and CRC metadata when available. Inventory generation does not modify ROM files. This command is separate from `manifest`, which remains the source-to-target transfer planner.
+
 ---
 
 ## Directory Structure

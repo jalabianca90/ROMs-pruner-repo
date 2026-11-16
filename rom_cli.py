@@ -9,6 +9,12 @@ from rich.panel import Panel
 
 from core.models import PipelineConfig
 from core.scanner import RomScanner
+from core.library_manifest import (
+    discover_library_manifests,
+    generate_library_manifest,
+    reconcile_library_manifest,
+    update_library_manifest,
+)
 from core.pipeline import PipelineOrchestrator
 from core.actions import ActionEngine
 from rom_utils import ROMManager
@@ -115,6 +121,190 @@ def handle_manifest(args):
     console.print(table)
     console.print(Panel(f"Total Files: [bold]{len(manifest)}[/bold] | Total Size: [bold]{total_size:.2f} MB (~{total_size/1024:.2f} GB)[/bold]"))
 
+def handle_inventory(args):
+    if args.discover:
+        with console.status("[bold green]Searching for library manifests..."):
+            discovery = discover_library_manifests(args.source, args.search_root)
+
+        recognized = Table(title="Recognized ROM Library Manifests")
+        recognized.add_column("Path", style="cyan", overflow="fold")
+        recognized.add_column("Version", justify="right")
+        recognized.add_column("ROMs", justify="right")
+        recognized.add_column("Status")
+        for manifest in discovery["recognized"]:
+            status = "Compatible" if manifest["compatible"] else "Unsupported or invalid"
+            recognized.add_row(
+                manifest["path"],
+                str(manifest["version"]),
+                str(manifest["file_count"] if manifest["file_count"] is not None else "-"),
+                status + (" (backup)" if manifest["is_backup"] else "")
+            )
+        if discovery["recognized"]:
+            console.print(recognized)
+        else:
+            console.print("[yellow]No app-format library manifests found.[/yellow]")
+
+        candidates = Table(title="Unrecognized Manifest Candidates")
+        candidates.add_column("Path", style="cyan", overflow="fold")
+        candidates.add_column("Size", justify="right")
+        for candidate in discovery["candidates"]:
+            candidates.add_row(
+                candidate["path"],
+                f"{candidate['size_bytes']:,} bytes"
+            )
+        if discovery["candidates"]:
+            console.print(candidates)
+        else:
+            console.print("[dim]No likely unknown manifest files found.[/dim]")
+
+        gamelists = Table(title="RetroBat / EmulationStation Gamelists")
+        gamelists.add_column("System", style="cyan")
+        gamelists.add_column("Path", overflow="fold")
+        for gamelist in discovery["gamelists"]:
+            gamelists.add_row(gamelist["system"], gamelist["path"])
+        if discovery["gamelists"]:
+            console.print(gamelists)
+        else:
+            console.print("[dim]No gamelist.xml or gameslist.xml files found.[/dim]")
+
+        if discovery["warnings"]:
+            for warning in discovery["warnings"]:
+                console.print(f"[yellow]Warning: {warning}[/yellow]")
+        console.print(f"Searched {len(discovery['searched_roots'])} root(s). Discovery is read-only.")
+        if args.verbose:
+            for search_root in discovery["searched_roots"]:
+                console.log(f"[dim]Searched:[/dim] {search_root}")
+        return
+
+    report = {}
+    current_manifest = {}
+    manifest = {}
+    output_path = ""
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console
+    ) as progress:
+        task = progress.add_task("[cyan]Indexed 0 ROMs", total=None)
+
+        def scan_progress(count, message):
+            if message == "Scan complete":
+                progress.update(task, description=f"[cyan]Indexed {count} ROMs (scan complete)")
+                return
+
+            progress.update(task, description=f"[cyan]Indexed {count} ROMs")
+            if args.verbose:
+                progress.console.log(f"[dim]Indexed {count} ROMs:[/dim] {message}")
+
+        if args.compare is not None:
+            progress.update(task, description="[cyan]Scanning library for comparison...")
+            report, current_manifest = reconcile_library_manifest(
+                args.source,
+                args.compare,
+                progress_cb=scan_progress
+            )
+        else:
+            output_path = args.output or os.path.join(args.source, "rom-library-manifest.json")
+            progress.update(task, description="[cyan]Scanning library for inventory...")
+            manifest = generate_library_manifest(
+                args.source,
+                output_path,
+                progress_cb=scan_progress
+            )
+
+    if args.compare is not None:
+        counts = report["counts"]
+        summary = Table(title="ROM Library Reconciliation (Dry Run)")
+        summary.add_column("Status", style="cyan")
+        summary.add_column("Files", justify="right", style="magenta")
+        for status in ("added", "missing", "changed", "unchanged"):
+            summary.add_row(status.title(), str(counts[status]))
+        console.print(summary)
+
+        for status in ("added", "missing", "changed"):
+            entries = report[status]
+            if not entries:
+                continue
+            details = Table(title=f"{status.title()} ROMs")
+            details.add_column("Library-relative path", style="cyan")
+            if status == "changed":
+                details.add_column("Detected changes", style="yellow")
+                for entry in entries:
+                    details.add_row(entry["path"], ", ".join(entry["reasons"]))
+            else:
+                for entry in entries:
+                    details.add_row(entry["path"])
+            console.print(details)
+
+        console.print(f"Compared against: [cyan]{report['baseline_manifest']}[/cyan]")
+        gamelist_report = report["gamelists"]
+        if gamelist_report["count"]:
+            console.rule("Frontend Gamelist Cross-Check")
+            for gamelist in gamelist_report["reports"]:
+                counts = gamelist["counts"]
+                has_discrepancies = any(
+                    counts[key] > 0
+                    for key in (
+                        "listed_missing",
+                        "listed_unindexed",
+                        "unlisted_roms",
+                        "invalid_paths",
+                        "parse_errors",
+                        "duplicate_path_groups",
+                        "possible_duplicate_title_groups",
+                    )
+                )
+                status = "Parse error" if gamelist.get("parse_error") else (
+                    "Discrepancies" if has_discrepancies else "Clean"
+                )
+                console.print(
+                    f"[cyan]{gamelist['gamelist']}[/cyan]: [bold]{status}[/bold] "
+                    f"(missing={counts['listed_missing']}, "
+                    f"unindexed={counts['listed_unindexed']}, "
+                    f"unlisted={counts['unlisted_roms']}, "
+                    f"invalid={counts['invalid_paths']}, "
+                    f"duplicate paths={counts['duplicate_path_groups']}, "
+                    f"possible duplicate entries="
+                    f"{counts['possible_duplicate_title_entries']} "
+                    f"in {counts['possible_duplicate_title_groups']} groups "
+                    f"({counts['possible_duplicate_title_extras']} extra), "
+                    f"XML errors={counts['parse_errors']})"
+                )
+        else:
+            console.print("[dim]No frontend gamelists were found for cross-checking.[/dim]")
+        if args.update:
+            console.print("[dim]No files have been modified yet.[/dim]")
+        else:
+            console.print("[dim]Dry run only; no manifest or ROM files were modified.[/dim]")
+        if args.update:
+            answer = input(
+                "\nUpdate this baseline? A .bak backup will be created and missing/returned "
+                "ROM observations will be recorded. (y/N): "
+            ).strip().lower()
+            if answer == "y":
+                result = update_library_manifest(
+                    args.source,
+                    args.compare,
+                    report,
+                    current_manifest
+                )
+                console.print(Panel(
+                    f"Baseline updated: [cyan]{result['manifest_path']}[/cyan]\n"
+                    f"Backup: [cyan]{result['backup_path']}[/cyan]\n"
+                    f"Missing history: [cyan]{result['missing_history_path']}[/cyan]\n"
+                    f"New history events: [bold]{result['history_events_added']}[/bold]"
+                ))
+            else:
+                console.print("[yellow]Baseline left unchanged.[/yellow]")
+        return
+
+    total_bytes = sum(record["size_bytes"] for record in manifest["files"])
+    console.print(Panel(
+        f"ROM files: [bold]{len(manifest['files'])}[/bold] | "
+        f"Total size: [bold]{total_bytes / (1024 ** 3):.2f} GB[/bold]\n"
+        f"Manifest: [cyan]{output_path}[/cyan]"
+    ))
+
 def handle_transfer(args):
     ext_filter = None
     if args.filter:
@@ -178,6 +368,43 @@ def main():
     manifest_parser.add_argument("target", help="Target folder")
     manifest_parser.add_argument("--filter", help="Comma-separated extensions", default=None)
 
+    # Library Inventory Command
+    inventory_parser = subparsers.add_parser(
+        "inventory",
+        help="Scan a ROM library and write a plain-text JSON inventory"
+    )
+    inventory_parser.add_argument("source", help="ROM library directory")
+    inventory_output = inventory_parser.add_mutually_exclusive_group()
+    inventory_output.add_argument(
+        "--output",
+        help="Manifest output path (default: <source>/rom-library-manifest.json)"
+    )
+    inventory_output.add_argument(
+        "--compare",
+        help="Compare the scan with an existing library manifest without writing files"
+    )
+    inventory_output.add_argument(
+        "--discover",
+        action="store_true",
+        help="Find app manifests and likely unknown manifest files without importing them"
+    )
+    inventory_parser.add_argument(
+        "--search-root",
+        action="append",
+        default=[],
+        help="Additional manifest search directory; can be supplied more than once"
+    )
+    inventory_parser.add_argument(
+        "--update",
+        action="store_true",
+        help="After showing the comparison, prompt to back up and refresh the baseline"
+    )
+    inventory_parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Log each scanner progress update while indexing ROMs"
+    )
+
     # Transfer Command
     transfer_parser = subparsers.add_parser("transfer", help="Execute a transfer")
     transfer_parser.add_argument("source", help="Source folder")
@@ -187,6 +414,11 @@ def main():
 
     args = parser.parse_args()
 
+    if args.command == "inventory" and args.update and not args.compare:
+        parser.error("--update requires --compare")
+    if args.command == "inventory" and args.search_root and not args.discover:
+        parser.error("--search-root requires --discover")
+
     if args.command == "gui":
         handle_gui(args)
     elif args.command == "stats":
@@ -195,6 +427,8 @@ def main():
         handle_curate(args)
     elif args.command == "manifest":
         handle_manifest(args)
+    elif args.command == "inventory":
+        handle_inventory(args)
     elif args.command == "transfer":
         if args.detach:
             cmd_args = [sys.executable, "rom_cli.py", "transfer", args.source, args.target]
