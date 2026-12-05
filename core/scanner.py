@@ -9,6 +9,7 @@ from core.models import RomFile
 from core.rom_parser import RomParser
 from core.header_inspector import HeaderInspector
 from core.gamelist import GamelistManager
+from core.scan_cache import ScanCache
 
 class RomScanner:
     """
@@ -16,6 +17,14 @@ class RomScanner:
     inspects ZIP archive payloads, reads internal cartridge headers,
     and applies filename and gamelist metadata.
     """
+
+    IGNORED_DIRS: Set[str] = {
+        "_quarantine",
+        ".git",
+        "__pycache__",
+        "$recycle.bin",
+        "system volume information",
+    }
 
     ROM_EXTENSIONS: Set[str] = {
         '.zip', '.7z', '.rar', '.iso', '.chd', '.bin', '.cue', '.pbp', '.img', '.m3u',
@@ -131,14 +140,25 @@ class RomScanner:
         root_dir: str,
         selected_systems: Optional[List[str]] = None,
         max_depth: int = 0,
-        progress_cb: Optional[Callable[[int, str], None]] = None
+        progress_cb: Optional[Callable[[int, str], None]] = None,
+        cancel_event: Optional[Any] = None,
+        compute_crc: bool = True,
+        use_cache: bool = True,
+        cache: Optional[ScanCache] = None,
     ) -> List[RomFile]:
         results: List[RomFile] = []
         target_systems = set(s.lower() for s in selected_systems) if selected_systems else None
         root_path = Path(root_dir).resolve()
+
+        scan_cache = cache or (ScanCache() if use_cache else None)
+        cached_entries = scan_cache.load(root_dir) if (use_cache and scan_cache) else {}
+        new_cache: Dict[str, Dict[str, Any]] = {}
         
         count = 0
         for current_root, dirs, files in os.walk(root_dir):
+            if cancel_event and cancel_event.is_set():
+                break
+            dirs[:] = [d for d in dirs if d.lower() not in self.IGNORED_DIRS]
             current_path = Path(current_root).resolve()
             
             if max_depth > 0:
@@ -150,11 +170,38 @@ class RomScanner:
             gamelist_names = self._load_gamelist_names(current_root)
 
             for filename in files:
+                if cancel_event and cancel_event.is_set():
+                    break
                 ext = os.path.splitext(filename)[1].lower()
                 if ext in self.NOISE_EXTENSIONS or ext not in self.allowed_extensions:
                     continue
 
                 full_path = os.path.join(current_root, filename)
+
+                try:
+                    stat_info = os.stat(full_path)
+                except (OSError, PermissionError):
+                    continue
+
+                rel_path = os.path.relpath(full_path, root_dir)
+
+                # Incremental cache hit check (size + mtime_ns match)
+                if use_cache and rel_path in cached_entries:
+                    c_entry = cached_entries[rel_path]
+                    if (
+                        c_entry.get("size_bytes") == stat_info.st_size
+                        and c_entry.get("mtime_ns") == stat_info.st_mtime_ns
+                    ):
+                        cached_rom = ScanCache.from_cache_entry(c_entry, full_path)
+                        needs_crc = compute_crc and stat_info.st_size < 64 * 1024 * 1024
+                        if cached_rom is not None and (not needs_crc or cached_rom.crc):
+                            new_cache[rel_path] = c_entry
+                            if not target_systems or cached_rom.system.lower() in target_systems:
+                                results.append(cached_rom)
+                                count += 1
+                                if progress_cb and (count == 1 or count % 10 == 0):
+                                    progress_cb(count, filename)
+                            continue
                 
                 # 1. Archive Inspection (if zipped)
                 inner_name, crc_hex = self.inspect_archive_metadata(full_path)
@@ -165,10 +212,8 @@ class RomScanner:
                     continue
 
                 try:
-                    stat_info = os.stat(full_path)
-                    
-                    # If not zipped, compute CRC from raw file if small (<64MB)
-                    if not crc_hex and stat_info.st_size < 64 * 1024 * 1024:
+                    # If not zipped, compute CRC from raw file if requested and small (<64MB)
+                    if compute_crc and not crc_hex and stat_info.st_size < 64 * 1024 * 1024:
                         try:
                             with open(full_path, 'rb') as f:
                                 crc_hex = hex(zlib.crc32(f.read()) & 0xffffffff)[2:].lower().zfill(8)
@@ -215,12 +260,21 @@ class RomScanner:
                         gamelist_name=gamelist_name
                     )
                     results.append(rom)
+                    new_cache[rel_path] = ScanCache.to_cache_entry(rom, stat_info.st_size, stat_info.st_mtime_ns)
                     count += 1
 
-                    if progress_cb and count % 20 == 0:
+                    if progress_cb and (count == 1 or count % 10 == 0):
                         progress_cb(count, filename)
                 except (OSError, PermissionError):
                     continue
+
+        if scan_cache and new_cache:
+            if cancel_event and cancel_event.is_set():
+                merged = dict(cached_entries)
+                merged.update(new_cache)
+                scan_cache.save(root_dir, merged)
+            else:
+                scan_cache.save(root_dir, new_cache)
 
         if progress_cb:
             progress_cb(count, "Scan complete")
@@ -233,6 +287,8 @@ class RomScanner:
             return {}
 
         for item in os.listdir(root_dir):
+            if item.lower() in self.IGNORED_DIRS:
+                continue
             item_path = os.path.join(root_dir, item)
             if os.path.isdir(item_path):
                 system_rom_count = 0

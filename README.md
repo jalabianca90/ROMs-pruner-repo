@@ -218,4 +218,15 @@ Run the test suite using Python's built-in `unittest` runner:
 ```powershell
 python -m unittest discover tests
 ```
-*(All 12 unit tests verify filename parsing, cartridge header extraction, ZIP inner inspection, 1G1R scoring, hash collision detection, gamelist auditing, and pipeline execution).*
+*(The suite covers filename parsing, cartridge header extraction, ZIP inner inspection, 1G1R scoring, hash collision detection, gamelist auditing and analysis, manifest reconciliation, and pipeline execution.)*
+
+## QA and Bug Tracking
+
+Feature verification status and timestamped unresolved/resolved issues are
+tracked in [QA_AND_BUG_TRACKER.md](./QA_AND_BUG_TRACKER.md). Automated test
+coverage is distinguished from manual checks against a real ROM library.
+
+## GUI Roadmap
+
+The planned GUI feature hub, page scope, safety requirements, and implementation
+estimate are documented in [GUI_ROADMAP.md](./GUI_ROADMAP.md).

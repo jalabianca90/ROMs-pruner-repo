@@ -1,4 +1,5 @@
 import os
+import time
 import threading
 import asyncio
 from typing import Dict, Any, Optional, List
@@ -12,6 +13,8 @@ from core.models import PipelineConfig, ActionPlan, ActionItem
 from core.scanner import RomScanner
 from core.pipeline import PipelineOrchestrator
 from core.actions import ActionEngine
+from core.comparator import DirectoryComparator, ComparisonCancelled
+from core.transfer_executor import TransferExecutor
 
 app = FastAPI(title="ROMs Pruner Suite")
 
@@ -264,6 +267,271 @@ def get_execution_result():
             "is_executing": state.is_executing,
             "result": state.execution_result
         }
+
+class CompareRequest(BaseModel):
+    dir_a: str
+    dir_b: str
+    master: Optional[str] = None
+    system_masters: Optional[Dict[str, str]] = None
+    system_mapping: Optional[Dict[str, str]] = None
+    mode: str = "merge"
+    match_by: str = "normalized"
+    unwanted_tags: Optional[List[str]] = None
+    use_cache: bool = True
+
+@app.post("/api/transfer/compare")
+def compare_directories(req: CompareRequest):
+    try:
+        comparator = DirectoryComparator()
+        return comparator.compare(
+            dir_a=req.dir_a,
+            dir_b=req.dir_b,
+            master=req.master,
+            system_masters=req.system_masters,
+            system_mapping=req.system_mapping,
+            mode=req.mode,
+            match_by=req.match_by,
+            unwanted_tags=req.unwanted_tags,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Comparison failed: {e}")
+
+class CompareJobState:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.is_running = False
+        self.status = "idle"  # idle, running, completed, cancelled, error
+        self.phase = ""
+        self.count = 0
+        self.detail = ""
+        self.started_at: Optional[float] = None
+        self.error: Optional[str] = None
+        self.result: Optional[Dict[str, Any]] = None
+        self.cancel_event = threading.Event()
+
+compare_state = CompareJobState()
+
+@app.post("/api/transfer/compare/start")
+def start_compare_job(req: CompareRequest):
+    with compare_state.lock:
+        if compare_state.is_running:
+            raise HTTPException(status_code=409, detail="A comparison scan is already running.")
+        compare_state.is_running = True
+        compare_state.status = "running"
+        compare_state.phase = "Starting..."
+        compare_state.count = 0
+        compare_state.detail = ""
+        compare_state.started_at = time.time()
+        compare_state.error = None
+        compare_state.result = None
+        compare_state.cancel_event.clear()
+
+    def progress_cb(phase: str, count: int, detail: str):
+        with compare_state.lock:
+            compare_state.phase = phase
+            compare_state.count = count
+            compare_state.detail = detail
+
+    def worker():
+        try:
+            comparator = DirectoryComparator()
+            result = comparator.compare(
+                dir_a=req.dir_a,
+                dir_b=req.dir_b,
+                master=req.master,
+                system_masters=req.system_masters,
+                system_mapping=req.system_mapping,
+                mode=req.mode,
+                match_by=req.match_by,
+                unwanted_tags=req.unwanted_tags,
+                progress_cb=progress_cb,
+                cancel_event=compare_state.cancel_event,
+                use_cache=req.use_cache,
+            )
+            with compare_state.lock:
+                compare_state.result = result
+                compare_state.status = "completed"
+                compare_state.phase = "Complete"
+        except ComparisonCancelled:
+            with compare_state.lock:
+                compare_state.status = "cancelled"
+                compare_state.phase = "Cancelled"
+                compare_state.detail = "Scan stopped by user."
+        except Exception as e:
+            with compare_state.lock:
+                compare_state.status = "error"
+                compare_state.error = str(e)
+        finally:
+            with compare_state.lock:
+                compare_state.is_running = False
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "started"}
+
+@app.get("/api/transfer/compare/status")
+def get_compare_status():
+    with compare_state.lock:
+        elapsed = (time.time() - compare_state.started_at) if compare_state.started_at else 0.0
+        return {
+            "is_running": compare_state.is_running,
+            "status": compare_state.status,
+            "phase": compare_state.phase,
+            "count": compare_state.count,
+            "detail": compare_state.detail,
+            "elapsed_seconds": round(elapsed, 1),
+            "error": compare_state.error,
+            "result": compare_state.result if compare_state.status == "completed" else None,
+        }
+
+@app.post("/api/transfer/compare/cancel")
+def cancel_compare_job():
+    with compare_state.lock:
+        if not compare_state.is_running:
+            return {"status": "not_running"}
+        compare_state.cancel_event.set()
+        compare_state.phase = "Stopping..."
+        return {"status": "cancelling"}
+
+class TransferExecuteRequest(BaseModel):
+    dir_a: str
+    dir_b: str
+    items: List[Dict[str, Any]]
+    delete_mode: str = "quarantine"
+    quarantine_dir_a: Optional[str] = None
+    quarantine_dir_b: Optional[str] = None
+    confirmed: bool = False
+
+class TransferExecJobState:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.is_running = False
+        self.status = "idle"  # idle, running, completed, error
+        self.current = 0
+        self.total = 0
+        self.detail = ""
+        self.started_at: Optional[float] = None
+        self.error: Optional[str] = None
+        self.result: Optional[Dict[str, Any]] = None
+        self.cancel_event = threading.Event()
+
+transfer_exec_state = TransferExecJobState()
+
+@app.post("/api/transfer/preflight")
+def transfer_preflight(req: TransferExecuteRequest):
+    try:
+        return TransferExecutor.preflight_check(req.dir_a, req.dir_b, req.items)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/transfer/execute/start")
+def start_transfer_execute(req: TransferExecuteRequest):
+    if not req.confirmed:
+        raise HTTPException(status_code=400, detail="Explicit confirmation is required before executing transfers.")
+    with transfer_exec_state.lock:
+        if transfer_exec_state.is_running:
+            raise HTTPException(status_code=409, detail="A transfer execution is already running.")
+        transfer_exec_state.is_running = True
+        transfer_exec_state.status = "running"
+        transfer_exec_state.current = 0
+        transfer_exec_state.total = len([it for it in req.items if it.get("action", "skip") != "skip"])
+        transfer_exec_state.detail = "Running pre-flight checks..."
+        transfer_exec_state.started_at = time.time()
+        transfer_exec_state.error = None
+        transfer_exec_state.result = None
+        transfer_exec_state.cancel_event.clear()
+
+    def progress_cb(current: int, total: int, detail: str):
+        with transfer_exec_state.lock:
+            transfer_exec_state.current = current
+            transfer_exec_state.total = total
+            transfer_exec_state.detail = detail
+
+    def worker():
+        try:
+            result = TransferExecutor.execute(
+                dir_a=req.dir_a,
+                dir_b=req.dir_b,
+                items=req.items,
+                delete_mode=req.delete_mode,
+                quarantine_dir_a=req.quarantine_dir_a,
+                quarantine_dir_b=req.quarantine_dir_b,
+                progress_cb=progress_cb,
+                cancel_event=transfer_exec_state.cancel_event,
+            )
+            with transfer_exec_state.lock:
+                transfer_exec_state.result = result
+                transfer_exec_state.status = "completed"
+        except Exception as e:
+            with transfer_exec_state.lock:
+                transfer_exec_state.status = "error"
+                transfer_exec_state.error = str(e)
+        finally:
+            with transfer_exec_state.lock:
+                transfer_exec_state.is_running = False
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "started"}
+
+@app.get("/api/transfer/execute/status")
+def get_transfer_execute_status():
+    with transfer_exec_state.lock:
+        elapsed = (time.time() - transfer_exec_state.started_at) if transfer_exec_state.started_at else 0.0
+        return {
+            "is_running": transfer_exec_state.is_running,
+            "status": transfer_exec_state.status,
+            "current": transfer_exec_state.current,
+            "total": transfer_exec_state.total,
+            "detail": transfer_exec_state.detail,
+            "elapsed_seconds": round(elapsed, 1),
+            "error": transfer_exec_state.error,
+            "result": transfer_exec_state.result if transfer_exec_state.status == "completed" else None,
+        }
+
+@app.post("/api/transfer/execute/cancel")
+def cancel_transfer_execute():
+    with transfer_exec_state.lock:
+        if not transfer_exec_state.is_running:
+            return {"status": "not_running"}
+        transfer_exec_state.cancel_event.set()
+        transfer_exec_state.detail = "Stopping after current file..."
+        return {"status": "cancelling"}
+
+@app.get("/api/fs/browse")
+def browse_filesystem(path: Optional[str] = None):
+    """List drives (when path is empty) or subdirectories for the in-app folder picker."""
+    if not path or not path.strip():
+        drives = []
+        if os.name == "nt":
+            import string
+            for letter in string.ascii_uppercase:
+                drive = f"{letter}:\\"
+                if os.path.exists(drive):
+                    drives.append({"name": drive, "path": drive})
+        else:
+            drives.append({"name": "/", "path": "/"})
+        return {"current": "", "parent": None, "entries": drives}
+
+    target = os.path.abspath(path.strip())
+    if not os.path.isdir(target):
+        raise HTTPException(status_code=400, detail=f"Directory does not exist: {target}")
+
+    parent = os.path.dirname(target)
+    if parent == target:
+        parent = ""  # At drive root, going up returns to drive list
+
+    entries = []
+    try:
+        with os.scandir(target) as it:
+            for entry in it:
+                if entry.is_dir(follow_symlinks=False):
+                    entries.append({"name": entry.name, "path": entry.path})
+    except PermissionError:
+        raise HTTPException(status_code=403, detail=f"Permission denied: {target}")
+
+    entries.sort(key=lambda e: e["name"].lower())
+    return {"current": target, "parent": parent, "entries": entries}
 
 # Mount static frontend
 static_dir = os.path.join(os.path.dirname(__file__), "static")

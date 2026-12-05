@@ -613,3 +613,636 @@ document.addEventListener('DOMContentLoaded', () => {
   detectSystems();
   checkDatabaseStatus();
 });
+
+
+// === Feature Hub & Transfer / Directory Comparison ===
+const compareState = {
+  data: null,
+  filterStatus: 'all',
+  filterSystem: 'all',
+  searchQuery: '',
+  systemMasters: {},
+  actions: {},
+};
+
+const ACTION_LABELS = {
+  skip: 'Skip (Keep as-is)',
+  copy_a_to_b: 'Copy A → B',
+  copy_b_to_a: 'Copy B → A',
+  move_a_to_b: 'Move A → B (Free A)',
+  move_b_to_a: 'Move B → A (Free B)',
+  replace_b_with_a: 'Replace B with A',
+  replace_a_with_b: 'Replace A with B',
+  delete_a: 'Delete from A',
+  delete_b: 'Delete from B',
+  delete_both: 'Delete from Both',
+};
+
+function openMode(mode) {
+  const hubView = document.getElementById('view-hub');
+  const transferView = document.getElementById('view-transfer');
+  const stepper = document.getElementById('wizard-stepper');
+  const backBtn = document.getElementById('btn-back-hub');
+
+  hubView.classList.toggle('active', mode === 'hub');
+  hubView.classList.toggle('hidden', mode !== 'hub');
+
+  transferView.classList.toggle('active', mode === 'transfer');
+  transferView.classList.toggle('hidden', mode !== 'transfer');
+
+  const isCuration = mode === 'curation';
+  stepper.classList.toggle('hidden', !isCuration);
+  backBtn.classList.toggle('hidden', mode === 'hub');
+
+  if (isCuration) {
+    goToStep(appState.currentStep || 1);
+  } else {
+    steps.forEach(s => { if (s) s.classList.remove('active'); });
+  }
+}
+
+function parseSystemMapping(raw) {
+  const mapping = {};
+  if (!raw) return mapping;
+  raw.split(',').forEach(pair => {
+    const [k, v] = pair.split('=').map(s => (s || '').trim().toLowerCase());
+    if (k && v) mapping[k] = v;
+  });
+  return mapping;
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+let comparePollTimer = null;
+
+function formatElapsed(seconds) {
+  const s = Math.max(0, Number(seconds) || 0);
+  if (s < 60) return `${s.toFixed(1)}s`;
+  const totalSec = Math.floor(s);
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const remSec = totalSec % 60;
+  if (hrs > 0) return `${hrs}h ${String(mins).padStart(2, '0')}m ${String(remSec).padStart(2, '0')}s`;
+  return `${mins}m ${String(remSec).padStart(2, '0')}s`;
+}
+
+async function pollComparisonStatus() {
+  const statusEl = document.getElementById('cmp-status-msg');
+  const btn = document.getElementById('btn-run-compare');
+  const progressCard = document.getElementById('cmp-progress-card');
+  const phaseEl = document.getElementById('cmp-progress-phase');
+  const elapsedEl = document.getElementById('cmp-progress-elapsed');
+  const countEl = document.getElementById('cmp-progress-count');
+  const detailEl = document.getElementById('cmp-progress-detail');
+  const cancelBtn = document.getElementById('btn-cancel-compare');
+
+  try {
+    const res = await fetch('/api/transfer/compare/status');
+    const st = await res.json();
+
+    phaseEl.textContent = st.phase || 'Scanning...';
+    elapsedEl.textContent = formatElapsed(st.elapsed_seconds);
+    countEl.textContent = `${st.count} files processed`;
+    detailEl.textContent = st.detail || '';
+
+    if (st.is_running) {
+      comparePollTimer = setTimeout(pollComparisonStatus, 400);
+      return;
+    }
+
+    progressCard.classList.add('hidden');
+    btn.disabled = false;
+    cancelBtn.disabled = false;
+
+    if (st.status === 'completed' && st.result) {
+      const data = st.result;
+      compareState.data = data;
+      compareState.actions = {};
+      data.entries.forEach(entry => {
+        compareState.actions[entry.id] = entry.recommended_action;
+      });
+      statusEl.textContent = `Compared ${data.entries.length} titles across ${Object.keys(data.systems).length} systems in ${formatElapsed(st.elapsed_seconds)}.`;
+      document.getElementById('cmp-results').classList.remove('hidden');
+      renderComparisonResults();
+    } else if (st.status === 'cancelled') {
+      statusEl.textContent = `Scan stopped by user after ${formatElapsed(st.elapsed_seconds)}.`;
+    } else if (st.status === 'error') {
+      statusEl.textContent = `Error: ${st.error || 'Comparison failed'}`;
+    }
+  } catch (err) {
+    progressCard.classList.add('hidden');
+    btn.disabled = false;
+    statusEl.textContent = `Error polling status: ${err.message}`;
+  }
+}
+
+async function cancelComparison() {
+  const cancelBtn = document.getElementById('btn-cancel-compare');
+  cancelBtn.disabled = true;
+  document.getElementById('cmp-progress-phase').textContent = 'Stopping scan...';
+  try {
+    await fetch('/api/transfer/compare/cancel', { method: 'POST' });
+  } catch (_) {
+    // Polling will pick up final state
+  }
+}
+
+async function runComparison() {
+  const dirA = document.getElementById('cmp-dir-a').value.trim();
+  const dirB = document.getElementById('cmp-dir-b').value.trim();
+  const master = document.getElementById('cmp-master').value || null;
+  const mode = document.getElementById('cmp-mode').value;
+  const matchBy = document.getElementById('cmp-match-by').value;
+  const sysMapRaw = document.getElementById('cmp-sys-map').value;
+  const statusEl = document.getElementById('cmp-status-msg');
+  const btn = document.getElementById('btn-run-compare');
+  const progressCard = document.getElementById('cmp-progress-card');
+
+  if (!dirA || !dirB) {
+    alert('Please enter both Directory A and Directory B paths.');
+    return;
+  }
+
+  if (comparePollTimer) clearTimeout(comparePollTimer);
+  btn.disabled = true;
+  document.getElementById('btn-cancel-compare').disabled = false;
+  document.getElementById('cmp-results').classList.add('hidden');
+  progressCard.classList.remove('hidden');
+  document.getElementById('cmp-progress-phase').textContent = 'Starting scan...';
+  document.getElementById('cmp-progress-elapsed').textContent = '0.0s';
+  document.getElementById('cmp-progress-count').textContent = '0 files processed';
+  document.getElementById('cmp-progress-detail').textContent = '';
+  statusEl.textContent = 'Scan in progress...';
+
+  try {
+    const res = await fetch('/api/transfer/compare/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dir_a: dirA,
+        dir_b: dirB,
+        master,
+        system_masters: compareState.systemMasters,
+        system_mapping: parseSystemMapping(sysMapRaw),
+        mode,
+        match_by: matchBy,
+        use_cache: !document.getElementById('cmp-force-rescan').checked,
+      }),
+    });
+
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Failed to start comparison');
+    }
+
+    pollComparisonStatus();
+  } catch (err) {
+    progressCard.classList.add('hidden');
+    btn.disabled = false;
+    statusEl.textContent = `Error: ${err.message}`;
+  }
+}
+
+function renderComparisonResults() {
+  const data = compareState.data;
+  if (!data) return;
+
+  const s = data.summary;
+  document.getElementById('cmp-stats-grid').innerHTML = `
+    <div class="cmp-stat-box">
+      <div class="cmp-stat-label">Directory A</div>
+      <div class="cmp-stat-value">${s.count_a} ROMs</div>
+      <div class="cmp-stat-sub">${formatBytes(s.size_a_bytes)} &bull; Free: ${formatBytes(data.free_space_a_bytes)}</div>
+    </div>
+    <div class="cmp-stat-box">
+      <div class="cmp-stat-label">Directory B</div>
+      <div class="cmp-stat-value">${s.count_b} ROMs</div>
+      <div class="cmp-stat-sub">${formatBytes(s.size_b_bytes)} &bull; Free: ${formatBytes(data.free_space_b_bytes)}</div>
+    </div>
+    <div class="cmp-stat-box">
+      <div class="cmp-stat-label">Conflicts</div>
+      <div class="cmp-stat-value">${s.conflict}</div>
+      <div class="cmp-stat-sub">Identical: ${s.identical}</div>
+    </div>
+    <div class="cmp-stat-box">
+      <div class="cmp-stat-label">Unique</div>
+      <div class="cmp-stat-value">${s.only_a} A / ${s.only_b} B</div>
+      <div class="cmp-stat-sub">Unwanted flagged: ${s.unwanted}</div>
+    </div>
+  `;
+
+  // Per-system breakdown & system filter options
+  const sysListEl = document.getElementById('cmp-systems-list');
+  const sysSelectEl = document.getElementById('cmp-filter-system');
+  const sysNames = Object.keys(data.systems);
+
+  sysSelectEl.innerHTML = '<option value="all">All Systems</option>' +
+    sysNames.map(sys => `<option value="${escapeHtml(sys)}">${escapeHtml(sys.toUpperCase())}</option>`).join('');
+  sysSelectEl.value = compareState.filterSystem;
+
+  sysListEl.innerHTML = sysNames.map(sys => {
+    const info = data.systems[sys];
+    const override = compareState.systemMasters[sys] || '';
+    return `
+      <div class="cmp-sys-row">
+        <div class="cmp-sys-top">
+          <span>${escapeHtml(sys.toUpperCase())}</span>
+          <select class="cmp-sys-master-select" data-system="${escapeHtml(sys)}">
+            <option value="" ${override === '' ? 'selected' : ''}>Global (${escapeHtml(data.master || 'Score')})</option>
+            <option value="a" ${override === 'a' ? 'selected' : ''}>Master: A</option>
+            <option value="b" ${override === 'b' ? 'selected' : ''}>Master: B</option>
+          </select>
+        </div>
+        <div class="cmp-sys-meta">
+          <span>A: ${info.count_a} (${formatBytes(info.size_a_bytes)})</span>
+          <span>B: ${info.count_b} (${formatBytes(info.size_b_bytes)})</span>
+        </div>
+        <div class="cmp-sys-meta">
+          <span>Conflicts: ${info.conflict}</span>
+          <span>Only A: ${info.only_a} &bull; Only B: ${info.only_b}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  document.querySelectorAll('.cmp-sys-master-select').forEach(sel => {
+    sel.addEventListener('change', (e) => {
+      const sys = e.target.getAttribute('data-system');
+      const val = e.target.value;
+      if (val) compareState.systemMasters[sys] = val;
+      else delete compareState.systemMasters[sys];
+      runComparison();
+    });
+  });
+
+  renderComparisonTable();
+}
+
+function renderPlanSummaryBar() {
+  const counts = {};
+  Object.values(compareState.actions).forEach(act => {
+    counts[act] = (counts[act] || 0) + 1;
+  });
+  const copyCount = (counts.copy_a_to_b || 0) + (counts.copy_b_to_a || 0);
+  const moveCount = (counts.move_a_to_b || 0) + (counts.move_b_to_a || 0);
+  const replaceCount = (counts.replace_b_with_a || 0) + (counts.replace_a_with_b || 0);
+  const deleteCount = (counts.delete_a || 0) + (counts.delete_b || 0) + (counts.delete_both || 0);
+  const skipCount = counts.skip || 0;
+
+  document.getElementById('cmp-plan-bar').innerHTML = `
+    <strong>Current Plan:</strong>
+    <span>Copy: <strong>${copyCount}</strong></span>
+    <span>Move: <strong>${moveCount}</strong></span>
+    <span>Replace: <strong>${replaceCount}</strong></span>
+    <span>Delete: <strong>${deleteCount}</strong></span>
+    <span>Skip: <strong>${skipCount}</strong></span>
+  `;
+}
+
+function formatRomCell(rom, isUnwanted) {
+  if (!rom) return '<span class="hint">—</span>';
+  const tags = (rom.tags || []).join(', ');
+  const unwantedBadge = isUnwanted ? '<span class="badge-status badge-unwanted">Unwanted</span>' : '';
+  return `
+    <div class="cmp-file-name">${escapeHtml(rom.filename)} ${unwantedBadge}</div>
+    <div class="cmp-file-meta">${formatBytes(rom.size_bytes)} &bull; Score: ${rom.score.toFixed(1)}${tags ? ' &bull; ' + escapeHtml(tags) : ''}</div>
+  `;
+}
+
+function renderComparisonTable() {
+  const data = compareState.data;
+  if (!data) return;
+
+  renderPlanSummaryBar();
+
+  const q = compareState.searchQuery.toLowerCase();
+  const filtered = data.entries.filter(e => {
+    if (compareState.filterSystem !== 'all' && e.system !== compareState.filterSystem) return false;
+    if (compareState.filterStatus === 'unwanted' && !e.unwanted_a && !e.unwanted_b) return false;
+    if (compareState.filterStatus !== 'all' && compareState.filterStatus !== 'unwanted' && e.status !== compareState.filterStatus) return false;
+    if (q) {
+      const hay = `${e.key} ${e.rom_a?.filename || ''} ${e.rom_b?.filename || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const tbody = document.getElementById('cmp-table-body');
+  if (filtered.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-placeholder">No entries match the current filters.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = filtered.slice(0, 500).map(e => {
+    const currentAction = compareState.actions[e.id] || e.recommended_action;
+    const options = Object.entries(ACTION_LABELS).map(([val, label]) =>
+      `<option value="${val}" ${currentAction === val ? 'selected' : ''}>${label}</option>`
+    ).join('');
+
+    return `
+      <tr>
+        <td>${escapeHtml(e.system.toUpperCase())}</td>
+        <td>${escapeHtml(e.key)}</td>
+        <td>${formatRomCell(e.rom_a, e.unwanted_a)}</td>
+        <td>${formatRomCell(e.rom_b, e.unwanted_b)}</td>
+        <td><span class="badge-status badge-${escapeHtml(e.status)}">${escapeHtml(e.status.replace('_', ' '))}</span></td>
+        <td><select class="cmp-action-select" data-entry-id="${escapeHtml(e.id)}">${options}</select></td>
+        <td class="hint">${escapeHtml(e.reason)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  document.querySelectorAll('.cmp-action-select').forEach(sel => {
+    sel.addEventListener('change', (ev) => {
+      const id = ev.target.getAttribute('data-entry-id');
+      compareState.actions[id] = ev.target.value;
+      renderPlanSummaryBar();
+    });
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('card-open-curation').addEventListener('click', () => openMode('curation'));
+  document.getElementById('card-open-transfer').addEventListener('click', () => openMode('transfer'));
+  document.getElementById('btn-back-hub').addEventListener('click', () => openMode('hub'));
+
+  document.getElementById('btn-run-compare').addEventListener('click', runComparison);
+  document.getElementById('btn-cancel-compare').addEventListener('click', cancelComparison);
+
+  document.querySelectorAll('#cmp-filters .filter-pill').forEach(pill => {
+    pill.addEventListener('click', (e) => {
+      document.querySelectorAll('#cmp-filters .filter-pill').forEach(p => p.classList.remove('active'));
+      e.target.classList.add('active');
+      compareState.filterStatus = e.target.getAttribute('data-filter');
+      renderComparisonTable();
+    });
+  });
+
+  document.getElementById('cmp-filter-system').addEventListener('change', (e) => {
+    compareState.filterSystem = e.target.value;
+    renderComparisonTable();
+  });
+
+  document.getElementById('cmp-search').addEventListener('input', (e) => {
+    compareState.searchQuery = e.target.value;
+    renderComparisonTable();
+  });
+
+  // Start on Feature Hub
+  openMode('hub');
+});
+
+
+// === In-App Folder Picker ===
+const pickerState = {
+  targetInputId: null,
+  currentPath: '',
+  parentPath: null,
+};
+
+async function loadPickerPath(path) {
+  const listEl = document.getElementById('picker-list');
+  const currentEl = document.getElementById('picker-current-path');
+  const upBtn = document.getElementById('btn-picker-up');
+  const selectBtn = document.getElementById('btn-picker-select');
+
+  listEl.innerHTML = '<div class="empty-placeholder">Loading folders...</div>';
+
+  try {
+    const url = path ? `/api/fs/browse?path=${encodeURIComponent(path)}` : '/api/fs/browse';
+    const res = await fetch(url);
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Failed to browse path');
+    }
+    const data = await res.json();
+    pickerState.currentPath = data.current || '';
+    pickerState.parentPath = data.parent;
+
+    currentEl.value = pickerState.currentPath || 'My Computer (Drives)';
+    upBtn.disabled = pickerState.parentPath === null;
+    selectBtn.disabled = !pickerState.currentPath;
+
+    if (!data.entries.length) {
+      listEl.innerHTML = '<div class="empty-placeholder">No subfolders in this directory.</div>';
+      return;
+    }
+
+    listEl.innerHTML = data.entries.map(entry => `
+      <div class="picker-item" data-path="${escapeHtml(entry.path)}">
+        <span>📁</span>
+        <span>${escapeHtml(entry.name)}</span>
+      </div>
+    `).join('');
+
+    listEl.querySelectorAll('.picker-item').forEach(item => {
+      item.addEventListener('click', () => {
+        loadPickerPath(item.getAttribute('data-path'));
+      });
+    });
+  } catch (err) {
+    // If initial path doesn't exist, fall back to drive list
+    if (path) {
+      loadPickerPath('');
+    } else {
+      listEl.innerHTML = `<div class="empty-placeholder">Error: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+}
+
+function openFolderPicker(targetInputId) {
+  pickerState.targetInputId = targetInputId;
+  const existing = document.getElementById(targetInputId).value.trim();
+  document.getElementById('folder-picker-modal').classList.remove('hidden');
+  loadPickerPath(existing);
+}
+
+function closeFolderPicker() {
+  document.getElementById('folder-picker-modal').classList.add('hidden');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('btn-browse-dir-a').addEventListener('click', () => openFolderPicker('cmp-dir-a'));
+  document.getElementById('btn-browse-dir-b').addEventListener('click', () => openFolderPicker('cmp-dir-b'));
+  document.getElementById('btn-picker-close').addEventListener('click', closeFolderPicker);
+  document.getElementById('btn-picker-up').addEventListener('click', () => {
+    if (pickerState.parentPath !== null) {
+      loadPickerPath(pickerState.parentPath);
+    }
+  });
+  document.getElementById('btn-picker-select').addEventListener('click', () => {
+    if (pickerState.targetInputId && pickerState.currentPath) {
+      document.getElementById(pickerState.targetInputId).value = pickerState.currentPath;
+    }
+    closeFolderPicker();
+  });
+});
+
+
+// === Transfer Execution (Pre-Flight + Confirmed Execute + Progress) ===
+let txPollTimer = null;
+
+function buildTransferItemsPayload() {
+  if (!compareState.data) return [];
+  return compareState.data.entries.map(e => ({
+    id: e.id,
+    system: e.system,
+    action: compareState.actions[e.id] || e.recommended_action || 'skip',
+    rom_a: e.rom_a,
+    rom_b: e.rom_b,
+  }));
+}
+
+async function runTransferExecution() {
+  if (!compareState.data) return;
+  const items = buildTransferItemsPayload();
+  const actionable = items.filter(it => it.action !== 'skip');
+  if (actionable.length === 0) {
+    alert('No actionable items in the current plan (everything is set to Skip).');
+    return;
+  }
+
+  const deleteMode = document.getElementById('cmp-delete-mode').value;
+  const execBtn = document.getElementById('btn-execute-transfer');
+  const resultCard = document.getElementById('tx-result-card');
+  execBtn.disabled = true;
+  resultCard.classList.add('hidden');
+
+  try {
+    // 1. Pre-flight check
+    const pfRes = await fetch('/api/transfer/preflight', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dir_a: compareState.data.dir_a,
+        dir_b: compareState.data.dir_b,
+        items,
+        delete_mode: deleteMode,
+      }),
+    });
+    if (!pfRes.ok) {
+      const err = await pfRes.json();
+      throw new Error(err.detail || 'Pre-flight check failed');
+    }
+    const pf = await pfRes.json();
+    if (!pf.ok) {
+      alert('Pre-flight check blocked execution:\n\n' + pf.errors.join('\n'));
+      execBtn.disabled = false;
+      return;
+    }
+
+    const msg =
+      `Ready to execute ${actionable.length} action(s).\n\n` +
+      `Copy to A: ${formatBytes(pf.bytes_needed_a)} (Free: ${formatBytes(pf.free_space_a)})\n` +
+      `Copy to B: ${formatBytes(pf.bytes_needed_b)} (Free: ${formatBytes(pf.free_space_b)})\n` +
+      `Removal mode: ${deleteMode === 'quarantine' ? 'Move to _Quarantine (Safe)' : 'DELETE PERMANENTLY'}\n\n` +
+      `Proceed?`;
+
+    if (!confirm(msg)) {
+      execBtn.disabled = false;
+      return;
+    }
+
+    // 2. Start execution
+    const startRes = await fetch('/api/transfer/execute/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dir_a: compareState.data.dir_a,
+        dir_b: compareState.data.dir_b,
+        items,
+        delete_mode: deleteMode,
+        confirmed: true,
+      }),
+    });
+    if (!startRes.ok) {
+      const err = await startRes.json();
+      throw new Error(err.detail || 'Failed to start transfer');
+    }
+
+    document.getElementById('tx-progress-card').classList.remove('hidden');
+    document.getElementById('btn-cancel-transfer').disabled = false;
+    pollTransferStatus();
+  } catch (err) {
+    alert(`Transfer error: ${err.message}`);
+    execBtn.disabled = false;
+  }
+}
+
+async function pollTransferStatus() {
+  const progressCard = document.getElementById('tx-progress-card');
+  const resultCard = document.getElementById('tx-result-card');
+  const execBtn = document.getElementById('btn-execute-transfer');
+
+  try {
+    const res = await fetch('/api/transfer/execute/status');
+    const st = await res.json();
+
+    const pct = st.total > 0 ? Math.round((st.current / st.total) * 100) : 0;
+    document.getElementById('tx-progress-bar').style.width = `${pct}%`;
+    document.getElementById('tx-progress-elapsed').textContent = formatElapsed(st.elapsed_seconds);
+    document.getElementById('tx-progress-count').textContent = `${st.current} / ${st.total} items (${pct}%)`;
+    document.getElementById('tx-progress-detail').textContent = st.detail || '';
+
+    if (st.is_running) {
+      txPollTimer = setTimeout(pollTransferStatus, 400);
+      return;
+    }
+
+    progressCard.classList.add('hidden');
+    execBtn.disabled = false;
+    resultCard.classList.remove('hidden');
+
+    if (st.status === 'completed' && st.result) {
+      const r = st.result;
+      const hasErrors = r.failed > 0 || r.cancelled;
+      const heading = r.cancelled
+        ? 'Transfer Stopped by User'
+        : r.failed > 0
+          ? 'Transfer Completed with Errors'
+          : 'Transfer Complete!';
+      const errHtml = (r.errors && r.errors.length)
+        ? `<div class="cmp-file-meta" style="color:var(--accent-red);margin-top:10px;"><strong>Errors:</strong><br>${r.errors.map(escapeHtml).join('<br>')}</div>`
+        : '';
+
+      resultCard.innerHTML = `
+        <h3 style="color:${hasErrors ? 'var(--accent-yellow)' : 'var(--accent-green)'};margin-bottom:8px;">${heading}</h3>
+        <div class="cmp-plan-bar" style="margin-bottom:0;">
+          <span>Copied: <strong>${r.copied}</strong></span>
+          <span>Moved: <strong>${r.moved}</strong></span>
+          <span>Replaced: <strong>${r.replaced}</strong></span>
+          <span>Deleted/Quarantined: <strong>${r.deleted}</strong></span>
+          <span>Failed: <strong>${r.failed}</strong></span>
+          <span>Freed A: <strong>${formatBytes(r.bytes_freed_a)}</strong></span>
+          <span>Freed B: <strong>${formatBytes(r.bytes_freed_b)}</strong></span>
+        </div>
+        ${errHtml}
+      `;
+    } else {
+      resultCard.innerHTML = `<h3 style="color:var(--accent-red);">Transfer Failed</h3><p class="hint">${escapeHtml(st.error || 'Unknown error')}</p>`;
+    }
+  } catch (err) {
+    progressCard.classList.add('hidden');
+    execBtn.disabled = false;
+  }
+}
+
+async function cancelTransferExecution() {
+  const btn = document.getElementById('btn-cancel-transfer');
+  btn.disabled = true;
+  document.getElementById('tx-progress-title').textContent = 'Stopping after current file...';
+  try {
+    await fetch('/api/transfer/execute/cancel', { method: 'POST' });
+  } catch (_) {}
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('btn-execute-transfer').addEventListener('click', runTransferExecution);
+  document.getElementById('btn-cancel-transfer').addEventListener('click', cancelTransferExecution);
+});

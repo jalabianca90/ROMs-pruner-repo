@@ -20,24 +20,215 @@
           <span class="version-tag">Suite v2.0</span>
         </div>
       </div>
-      <div class="stepper">
-        <div class="step-node active" id="node-1"><span class="step-num">1</span><span class="step-label">Library</span></div>
-        <div class="step-connector"></div>
-        <div class="step-node" id="node-2"><span class="step-num">2</span><span class="step-label">Modules</span></div>
-        <div class="step-connector"></div>
-        <div class="step-node" id="node-3"><span class="step-num">3</span><span class="step-label">Analysis</span></div>
-        <div class="step-connector"></div>
-        <div class="step-node" id="node-4"><span class="step-num">4</span><span class="step-label">Review</span></div>
-        <div class="step-connector"></div>
-        <div class="step-node" id="node-5"><span class="step-num">5</span><span class="step-label">Execution</span></div>
+      <div class="header-right">
+        <button class="btn btn-secondary hidden" id="btn-back-hub">&larr; Back to Hub</button>
+        <div class="stepper hidden" id="wizard-stepper">
+          <div class="step-node active" id="node-1"><span class="step-num">1</span><span class="step-label">Library</span></div>
+          <div class="step-connector"></div>
+          <div class="step-node" id="node-2"><span class="step-num">2</span><span class="step-label">Modules</span></div>
+          <div class="step-connector"></div>
+          <div class="step-node" id="node-3"><span class="step-num">3</span><span class="step-label">Analysis</span></div>
+          <div class="step-connector"></div>
+          <div class="step-node" id="node-4"><span class="step-num">4</span><span class="step-label">Review</span></div>
+          <div class="step-connector"></div>
+          <div class="step-node" id="node-5"><span class="step-num">5</span><span class="step-label">Execution</span></div>
+        </div>
       </div>
     </header>
 
     <!-- Main Content Panels -->
     <main class="wizard-content">
 
+      <!-- FEATURE HUB -->
+      <section class="hub-view active" id="view-hub">
+        <div class="section-header">
+          <h2>Choose a Tool</h2>
+          <p class="subtitle">Select a module to curate a single library or compare and transfer ROMs across devices.</p>
+        </div>
+        <div class="hub-grid">
+          <div class="card hub-card" id="card-open-curation">
+            <div class="hub-icon">🧹</div>
+            <h3>Curation Wizard</h3>
+            <p>Scan a single ROM library, detect duplicates, verify against DATs, apply 1G1R pruning, and quarantine unwanted files.</p>
+            <span class="hub-cta">Open Curation &rarr;</span>
+          </div>
+          <div class="card hub-card" id="card-open-transfer">
+            <div class="hub-icon">⇄</div>
+            <h3>Transfer &amp; Directory Comparison</h3>
+            <p>Compare two ROM directories across devices (laptop, SD card, handheld), choose Master folders, trim unwanted ROMs, and plan transfers.</p>
+            <span class="hub-cta">Open Transfer &amp; Compare &rarr;</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- TRANSFER & COMPARISON VIEW -->
+      <section class="transfer-view hidden" id="view-transfer">
+        <div class="section-header">
+          <h2>Transfer &amp; Directory Comparison</h2>
+          <p class="subtitle">Compare two ROM directories, pick Master rules globally or per-system, and review algorithmic decisions before any files are touched.</p>
+        </div>
+
+        <div class="card form-card">
+          <div class="transfer-paths-grid">
+            <div class="form-group">
+              <label for="cmp-dir-a">Directory A (e.g. Laptop / Handheld)</label>
+              <div class="input-with-button">
+                <input type="text" id="cmp-dir-a" placeholder="e.g. C:\RetroBat\roms">
+                <button type="button" class="btn btn-secondary" id="btn-browse-dir-a">Browse...</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="cmp-dir-b">Directory B (e.g. Master SD Card)</label>
+              <div class="input-with-button">
+                <input type="text" id="cmp-dir-b" placeholder="e.g. E:\ROMs">
+                <button type="button" class="btn btn-secondary" id="btn-browse-dir-b">Browse...</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="transfer-options-grid">
+            <div class="form-group">
+              <label for="cmp-master">Global Master</label>
+              <select id="cmp-master">
+                <option value="">None (Use 1G1R Score)</option>
+                <option value="a">Directory A</option>
+                <option value="b" selected>Directory B</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="cmp-mode">Sync Mode</label>
+              <select id="cmp-mode">
+                <option value="merge" selected>Merge (Master Wins Conflicts)</option>
+                <option value="mirror">Mirror (Strict Sync to Master)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="cmp-match-by">Match ROMs By</label>
+              <select id="cmp-match-by">
+                <option value="normalized" selected>Normalized Title</option>
+                <option value="filename">Exact Filename</option>
+                <option value="crc">CRC32 / Archive Header</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="cmp-sys-map">System Folder Mapping (optional)</label>
+              <input type="text" id="cmp-sys-map" placeholder="e.g. sfc=snes, megadrive=genesis">
+            </div>
+          </div>
+
+          <div class="transfer-actions-row">
+            <label class="hint" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="cmp-force-rescan">
+              Force Full Rescan (Bypass Cache)
+            </label>
+            <span class="hint" id="cmp-status-msg">Read-only scan: no files will be copied or deleted.</span>
+            <button class="btn btn-primary" id="btn-run-compare">Compare Directories</button>
+          </div>
+        </div>
+
+        <!-- Comparison Progress Card -->
+        <div class="card cmp-progress-card hidden" id="cmp-progress-card">
+          <div class="cmp-progress-header">
+            <div>
+              <strong id="cmp-progress-phase">Starting...</strong>
+              <span class="hint" id="cmp-progress-elapsed">0.0s</span>
+            </div>
+            <button type="button" class="btn btn-danger" id="btn-cancel-compare">Stop Scan</button>
+          </div>
+          <div class="cmp-progress-bar-track">
+            <div class="cmp-progress-bar-fill indeterminate" id="cmp-progress-bar"></div>
+          </div>
+          <div class="cmp-progress-meta">
+            <span id="cmp-progress-count">0 files scanned</span>
+            <span class="hint cmp-progress-detail" id="cmp-progress-detail"></span>
+          </div>
+        </div>
+
+        <!-- Comparison Results -->
+        <div id="cmp-results" class="hidden">
+          <div class="cmp-stats-grid" id="cmp-stats-grid"></div>
+
+          <div class="card" id="cmp-systems-card">
+            <div class="split-labels">
+              <h3>Per-System Breakdown &amp; Master Overrides</h3>
+              <span class="hint">Changing a system's Master re-runs the comparison for updated defaults.</span>
+            </div>
+            <div class="cmp-systems-list" id="cmp-systems-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="cmp-toolbar">
+              <div class="cmp-filters" id="cmp-filters">
+                <button class="filter-pill active" data-filter="all">All</button>
+                <button class="filter-pill" data-filter="conflict">Conflicts</button>
+                <button class="filter-pill" data-filter="only_a">Only in A</button>
+                <button class="filter-pill" data-filter="only_b">Only in B</button>
+                <button class="filter-pill" data-filter="unwanted">Flagged Unwanted</button>
+                <button class="filter-pill" data-filter="identical">Identical</button>
+              </div>
+              <div class="cmp-search-row">
+                <select id="cmp-filter-system">
+                  <option value="all">All Systems</option>
+                </select>
+                <input type="text" id="cmp-search" placeholder="Search title or filename...">
+              </div>
+            </div>
+
+            <div class="cmp-plan-bar" id="cmp-plan-bar"></div>
+
+            <div class="cmp-table-wrap">
+              <table class="cmp-table">
+                <thead>
+                  <tr>
+                    <th>System</th>
+                    <th>Title</th>
+                    <th>Directory A</th>
+                    <th>Directory B</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody id="cmp-table-body"></tbody>
+              </table>
+            </div>
+
+            <div class="transfer-actions-row" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-color);">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <label for="cmp-delete-mode" class="hint">When removing/replacing files:</label>
+                <select id="cmp-delete-mode">
+                  <option value="quarantine" selected>Move to _Quarantine (Safe)</option>
+                  <option value="permanent">Delete Permanently</option>
+                </select>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-execute-transfer">Run Pre-Flight &amp; Execute Plan</button>
+            </div>
+          </div>
+
+          <!-- Transfer Execution Progress & Result -->
+          <div class="card cmp-progress-card hidden" id="tx-progress-card">
+            <div class="cmp-progress-header">
+              <div>
+                <strong id="tx-progress-title">Executing Transfer Plan...</strong>
+                <span class="hint" id="tx-progress-elapsed">0.0s</span>
+              </div>
+              <button type="button" class="btn btn-danger" id="btn-cancel-transfer">Stop Transfer</button>
+            </div>
+            <div class="cmp-progress-bar-track">
+              <div class="cmp-progress-bar-fill" id="tx-progress-bar" style="width:0%"></div>
+            </div>
+            <div class="cmp-progress-meta">
+              <span id="tx-progress-count">0 / 0 items</span>
+              <span class="hint cmp-progress-detail" id="tx-progress-detail"></span>
+            </div>
+          </div>
+
+          <div class="card hidden" id="tx-result-card"></div>
+        </div>
+      </section>
+
       <!-- STEP 1: Library & Scope Setup -->
-      <section class="wizard-step active" id="step-1">
+      <section class="wizard-step" id="step-1">
         <div class="section-header">
           <h2>1. Select ROM Library & Scope</h2>
           <p class="subtitle">Specify the root directory of your ROM collection. We'll automatically identify systems and game counts.</p>
@@ -411,6 +602,25 @@
       </section>
 
     </main>
+  </div>
+
+  <!-- Folder Picker Modal -->
+  <div class="modal-backdrop hidden" id="folder-picker-modal">
+    <div class="card modal-card">
+      <div class="modal-header">
+        <h3>Select Folder</h3>
+        <button type="button" class="btn-text" id="btn-picker-close">&times; Close</button>
+      </div>
+      <div class="picker-nav">
+        <button type="button" class="btn btn-secondary" id="btn-picker-up">&uarr; Up</button>
+        <input type="text" id="picker-current-path" readonly placeholder="Drives">
+      </div>
+      <div class="picker-list" id="picker-list"></div>
+      <div class="modal-footer">
+        <span class="hint" id="picker-hint">Click a folder to open it, or select the current folder.</span>
+        <button type="button" class="btn btn-primary" id="btn-picker-select">Select This Folder</button>
+      </div>
+    </div>
   </div>
 
   <script src="/static/app.js"></script>
